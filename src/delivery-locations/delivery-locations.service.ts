@@ -3,6 +3,7 @@ import type { Pool, RowDataPacket } from 'mysql2/promise';
 import { DB_POOL } from '../config/database.module.js';
 import type { DeliveryLocation } from './delivery-location.interface.js';
 import type { UpsertDeliveryLocationDto } from './dto/upsert-delivery-location.dto.js';
+import { PLACEHOLDER_CODE_SQL, entityCode } from '../common/code.util.js';
 
 @Injectable()
 export class DeliveryLocationsService {
@@ -22,18 +23,27 @@ export class DeliveryLocationsService {
     return rows;
   }
 
+  /** The code is STK-, the first letter of each word of the name and the row id (STK-KPU-00001). */
   async create(dto: UpsertDeliveryLocationDto): Promise<DeliveryLocation> {
+    const conn = await this.pool.getConnection();
     try {
-      const [result] = await this.pool.query<any>(
-        'INSERT INTO delivery_locations (name, is_production) VALUES (?, ?)',
+      await conn.beginTransaction();
+      const [result] = await conn.query<any>(
+        `INSERT INTO delivery_locations (code, name, is_production) VALUES (${PLACEHOLDER_CODE_SQL}, ?, ?)`,
         [dto.name.trim(), dto.isProduction ?? false],
       );
-      return { id: result.insertId, name: dto.name.trim(), is_active: true, is_production: dto.isProduction ?? false };
+      const code = entityCode('STK', dto.name, result.insertId);
+      await conn.query('UPDATE delivery_locations SET code = ? WHERE id = ?', [code, result.insertId]);
+      await conn.commit();
+      return { id: result.insertId, code, name: dto.name.trim(), is_active: true, is_production: dto.isProduction ?? false };
     } catch (err: any) {
+      await conn.rollback();
       if (err?.code === 'ER_DUP_ENTRY') {
         throw new ConflictException(`A delivery location named "${dto.name.trim()}" already exists.`);
       }
       throw err;
+    } finally {
+      conn.release();
     }
   }
 

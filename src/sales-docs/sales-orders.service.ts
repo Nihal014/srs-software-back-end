@@ -13,6 +13,7 @@ import {
   type DocLine,
 } from './sales-docs.interface.js';
 import type { CreateSalesOrderDto } from './dto/sales-docs.dto.js';
+import { searchClause, whereOf } from '../common/search.util.js';
 
 const TOTAL = `(SELECT COALESCE(SUM(${lineAmountSql('l.qty_ordered', 'l.rate', 'l.tax_percent', 'l.discount')}), 0)
                   FROM sales_order_lines l WHERE l.sales_order_id = o.id)`;
@@ -33,10 +34,14 @@ export interface NewOrder {
 export class SalesOrdersService {
   constructor(@Inject(DB_POOL) private readonly pool: Pool) {}
 
-  async findAll(paging: { page: number; pageSize: number; offset: number }, status?: number): Promise<Paged<any>> {
-    const where = status ? 'WHERE o.status = ?' : '';
-    const params = status ? [status] : [];
-    const [countRows] = await this.pool.query<RowDataPacket[]>(`SELECT COUNT(*) AS total FROM sales_orders o ${where}`, params);
+  async findAll(paging: { page: number; pageSize: number; offset: number }, status?: number, search?: string): Promise<Paged<any>> {
+    const s = searchClause(search, ['o.order_number', 'c.name', 'c.code']);
+    const where = whereOf([status ? 'o.status = ?' : '', s.sql]);
+    const params = [...(status ? [status] : []), ...s.params];
+    const [countRows] = await this.pool.query<RowDataPacket[]>(
+      `SELECT COUNT(*) AS total FROM sales_orders o JOIN customers c ON c.id = o.customer_id ${where}`,
+      params,
+    );
     const [rows] = await this.pool.query<RowDataPacket[]>(
       `SELECT o.id, o.order_number, o.status, DATE_FORMAT(o.order_date, '%Y-%m-%d') AS order_date,
               DATE_FORMAT(o.expected_date, '%Y-%m-%d') AS expected_date, c.name AS customer_name, sl.name AS location_name,

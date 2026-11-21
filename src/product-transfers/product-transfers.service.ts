@@ -4,6 +4,7 @@ import { DB_POOL } from '../config/database.module.js';
 import type { Paged } from '../common/pagination.util.js';
 import { PRODUCT_TRANSFER_STATUS } from './product-transfer.interface.js';
 import type { CreateProductTransferDto, ReceiveProductTransferDto } from './dto/product-transfer.dto.js';
+import { searchClause, whereOf } from '../common/search.util.js';
 
 const round3 = (n: number) => Math.round(n * 1000) / 1000;
 const todayStr = () => new Date().toISOString().slice(0, 10);
@@ -20,8 +21,17 @@ function childLotNumber(sourceNumber: string, lineId: number) {
 export class ProductTransfersService {
   constructor(@Inject(DB_POOL) private readonly pool: Pool) {}
 
-  async findAll(paging: { page: number; pageSize: number; offset: number }): Promise<Paged<any>> {
-    const [countRows] = await this.pool.query<RowDataPacket[]>('SELECT COUNT(*) AS total FROM product_transfers');
+  async findAll(paging: { page: number; pageSize: number; offset: number }, search?: string): Promise<Paged<any>> {
+    const s = searchClause(search, ['t.transfer_number', 't.receipt_number', 'fl.name', 'tl.name'], [
+      'EXISTS (SELECT 1 FROM product_transfer_lines x JOIN bundle_products xi ON xi.id = x.bundle_product_id WHERE x.product_transfer_id = t.id AND (xi.name LIKE ? OR xi.code LIKE ?))',
+    ]);
+    const where = whereOf([s.sql]);
+    const [countRows] = await this.pool.query<RowDataPacket[]>(
+      `SELECT COUNT(*) AS total FROM product_transfers t
+         JOIN delivery_locations fl ON fl.id = t.from_location_id
+         JOIN delivery_locations tl ON tl.id = t.to_location_id ${where}`,
+      s.params,
+    );
     const [rows] = await this.pool.query<RowDataPacket[]>(
       `SELECT t.id, t.transfer_number, t.receipt_number, t.status,
               DATE_FORMAT(t.transfer_date, '%Y-%m-%d') AS transfer_date,
@@ -33,10 +43,11 @@ export class ProductTransfersService {
          JOIN delivery_locations tl ON tl.id = t.to_location_id
          JOIN product_transfer_lines l ON l.product_transfer_id = t.id
          JOIN bundle_products bp ON bp.id = l.bundle_product_id
+         ${where}
         GROUP BY t.id
         ORDER BY t.transfer_date DESC, t.id DESC
         LIMIT ? OFFSET ?`,
-      [paging.pageSize, paging.offset],
+      [...s.params, paging.pageSize, paging.offset],
     );
     return { rows, total: Number(countRows[0].total), page: paging.page, pageSize: paging.pageSize };
   }

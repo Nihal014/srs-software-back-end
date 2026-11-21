@@ -5,6 +5,7 @@ import type { Paged } from '../common/pagination.util.js';
 import { BATCH_ADJUSTMENT_REASON } from '../batches/batch.interface.js';
 import { STOCK_TRANSFER_STATUS } from './stock-transfer.interface.js';
 import type { CreateStockTransferDto, ReceiveStockTransferDto } from './dto/stock-transfer.dto.js';
+import { searchClause, whereOf } from '../common/search.util.js';
 
 const round3 = (n: number) => Math.round(n * 1000) / 1000;
 const todayStr = () => new Date().toISOString().slice(0, 10);
@@ -20,8 +21,17 @@ function childBatchNumber(sourceNumber: string, lineId: number) {
 export class StockTransfersService {
   constructor(@Inject(DB_POOL) private readonly pool: Pool) {}
 
-  async findAll(paging: { page: number; pageSize: number; offset: number }): Promise<Paged<any>> {
-    const [countRows] = await this.pool.query<RowDataPacket[]>('SELECT COUNT(*) AS total FROM stock_transfers');
+  async findAll(paging: { page: number; pageSize: number; offset: number }, search?: string): Promise<Paged<any>> {
+    const s = searchClause(search, ['t.transfer_number', 't.receipt_number', 'fl.name', 'tl.name'], [
+      'EXISTS (SELECT 1 FROM stock_transfer_lines x JOIN items xi ON xi.id = x.item_id WHERE x.stock_transfer_id = t.id AND (xi.name LIKE ? OR xi.code LIKE ?))',
+    ]);
+    const where = whereOf([s.sql]);
+    const [countRows] = await this.pool.query<RowDataPacket[]>(
+      `SELECT COUNT(*) AS total FROM stock_transfers t
+         JOIN delivery_locations fl ON fl.id = t.from_location_id
+         JOIN delivery_locations tl ON tl.id = t.to_location_id ${where}`,
+      s.params,
+    );
     const [rows] = await this.pool.query<RowDataPacket[]>(
       `SELECT t.id, t.transfer_number, t.receipt_number, t.status,
               DATE_FORMAT(t.transfer_date, '%Y-%m-%d') AS transfer_date,
@@ -33,10 +43,11 @@ export class StockTransfersService {
          JOIN delivery_locations tl ON tl.id = t.to_location_id
          JOIN stock_transfer_lines l ON l.stock_transfer_id = t.id
          JOIN items i ON i.id = l.item_id
+         ${where}
         GROUP BY t.id
         ORDER BY t.transfer_date DESC, t.id DESC
         LIMIT ? OFFSET ?`,
-      [paging.pageSize, paging.offset],
+      [...s.params, paging.pageSize, paging.offset],
     );
     return { rows, total: Number(countRows[0].total), page: paging.page, pageSize: paging.pageSize };
   }

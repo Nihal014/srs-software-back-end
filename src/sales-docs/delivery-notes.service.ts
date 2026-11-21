@@ -5,6 +5,7 @@ import type { Paged } from '../common/pagination.util.js';
 import { SalesOrdersService } from './sales-orders.service.js';
 import { ORDER_STATUS, docNumber, round3, todayStr } from './sales-docs.interface.js';
 import type { CreateDeliveryNoteDto } from './dto/sales-docs.dto.js';
+import { searchClause, whereOf } from '../common/search.util.js';
 
 const DELIVERABLE: number[] = [ORDER_STATUS.Open, ORDER_STATUS.PartiallyDelivered];
 
@@ -15,8 +16,16 @@ export class DeliveryNotesService {
     private readonly orders: SalesOrdersService,
   ) {}
 
-  async findAll(paging: { page: number; pageSize: number; offset: number }): Promise<Paged<any>> {
-    const [countRows] = await this.pool.query<RowDataPacket[]>('SELECT COUNT(*) AS total FROM delivery_notes');
+  async findAll(paging: { page: number; pageSize: number; offset: number }, search?: string): Promise<Paged<any>> {
+    const s = searchClause(search, ['d.dn_number', 'o.order_number', 'c.name', 'c.code', 'si.invoice_number']);
+    const where = whereOf([s.sql]);
+    const [countRows] = await this.pool.query<RowDataPacket[]>(
+      `SELECT COUNT(*) AS total FROM delivery_notes d
+         JOIN sales_orders o ON o.id = d.sales_order_id
+         JOIN customers c ON c.id = o.customer_id
+         LEFT JOIN sales_invoices si ON si.delivery_note_id = d.id ${where}`,
+      s.params,
+    );
     const [rows] = await this.pool.query<RowDataPacket[]>(
       `SELECT d.id, d.dn_number, DATE_FORMAT(d.delivery_date, '%Y-%m-%d') AS delivery_date, d.received_by,
               o.id AS sales_order_id, o.order_number, c.name AS customer_name, si.id AS invoice_id, si.invoice_number,
@@ -27,9 +36,10 @@ export class DeliveryNotesService {
          JOIN sales_orders o ON o.id = d.sales_order_id
          JOIN customers c ON c.id = o.customer_id
          LEFT JOIN sales_invoices si ON si.delivery_note_id = d.id
+         ${where}
         ORDER BY d.delivery_date DESC, d.id DESC
         LIMIT ? OFFSET ?`,
-      [paging.pageSize, paging.offset],
+      [...s.params, paging.pageSize, paging.offset],
     );
     return { rows, total: Number(countRows[0].total), page: paging.page, pageSize: paging.pageSize };
   }

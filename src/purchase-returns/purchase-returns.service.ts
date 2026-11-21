@@ -5,6 +5,7 @@ import type { Paged } from '../common/pagination.util.js';
 import { BATCH_ADJUSTMENT_REASON } from '../batches/batch.interface.js';
 import { PURCHASE_RETURN_CREDIT } from './purchase-return.interface.js';
 import type { CreatePurchaseReturnDto } from './dto/create-purchase-return.dto.js';
+import { searchClause, whereOf } from '../common/search.util.js';
 
 const round2 = (n: number) => Math.round(n * 100) / 100;
 const round3 = (n: number) => Math.round(n * 1000) / 1000;
@@ -14,12 +15,21 @@ const todayStr = () => new Date().toISOString().slice(0, 10);
 export class PurchaseReturnsService {
   constructor(@Inject(DB_POOL) private readonly pool: Pool) {}
 
-  async findAll(paging: { page: number; pageSize: number; offset: number }): Promise<Paged<any>>;
+  async findAll(paging: { page: number; pageSize: number; offset: number }, search?: string): Promise<Paged<any>>;
   async findAll(): Promise<any[]>;
-  async findAll(paging?: { page: number; pageSize: number; offset: number }) {
+  async findAll(paging?: { page: number; pageSize: number; offset: number }, search?: string) {
+    const s = searchClause(search, ['pr.return_number', 'g.grn_number', 's.name', 's.code'], [
+      'EXISTS (SELECT 1 FROM purchase_return_lines x JOIN items xi ON xi.id = x.item_id WHERE x.purchase_return_id = pr.id AND (xi.name LIKE ? OR xi.code LIKE ?))',
+    ]);
+    const where = whereOf([s.sql]);
     let total: number | null = null;
     if (paging) {
-      const [countRows] = await this.pool.query<RowDataPacket[]>('SELECT COUNT(*) AS total FROM purchase_returns');
+      const [countRows] = await this.pool.query<RowDataPacket[]>(
+        `SELECT COUNT(*) AS total FROM purchase_returns pr
+           JOIN grns g ON g.id = pr.grn_id
+           JOIN suppliers s ON s.id = pr.supplier_id ${where}`,
+        s.params,
+      );
       total = Number(countRows[0].total);
     }
     const [rows] = await this.pool.query<RowDataPacket[]>(
@@ -31,10 +41,11 @@ export class PurchaseReturnsService {
          JOIN suppliers s ON s.id = pr.supplier_id
          JOIN purchase_return_lines prl ON prl.purchase_return_id = pr.id
          JOIN items i ON i.id = prl.item_id
+         ${where}
         GROUP BY pr.id
         ORDER BY pr.return_date DESC, pr.id DESC
         ${paging ? 'LIMIT ? OFFSET ?' : ''}`,
-      paging ? [paging.pageSize, paging.offset] : [],
+      paging ? [...s.params, paging.pageSize, paging.offset] : s.params,
     );
     return paging ? { rows, total: total!, page: paging.page, pageSize: paging.pageSize } : rows;
   }

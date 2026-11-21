@@ -4,6 +4,7 @@ import { DB_POOL } from '../config/database.module.js';
 import type { Paged } from '../common/pagination.util.js';
 import { PAYMENT_STATUS, type PaymentStatusFilter } from './purchase-invoice.interface.js';
 import type { CreatePurchaseInvoiceDto, RecordPaymentDto } from './dto/purchase-invoice.dto.js';
+import { searchClause, whereOf } from '../common/search.util.js';
 
 const round2 = (n: number) => Math.round(n * 100) / 100;
 const todayStr = () => new Date().toISOString().slice(0, 10);
@@ -41,9 +42,14 @@ const SELECT = `SELECT ${COLUMNS} ${FROM}`;
 export class PurchaseInvoicesService {
   constructor(@Inject(DB_POOL) private readonly pool: Pool) {}
 
-  private filters(status?: PaymentStatusFilter, supplierId?: number) {
+  private filters(status?: PaymentStatusFilter, supplierId?: number, search?: string) {
     const where: string[] = [];
     const params: unknown[] = [];
+    const s = searchClause(search, ['pi.invoice_number', 'pi.supplier_invoice_no', 's.name', 's.code', 'g.grn_number']);
+    if (s.sql) {
+      where.push(s.sql);
+      params.push(...s.params);
+    }
     if (supplierId) {
       where.push('pi.supplier_id = ?');
       params.push(supplierId);
@@ -55,8 +61,8 @@ export class PurchaseInvoicesService {
     return { clause: where.length ? `WHERE ${where.map((w) => `(${w})`).join(' AND ')}` : '', params };
   }
 
-  async findAll(paging: { page: number; pageSize: number; offset: number }, status?: PaymentStatusFilter, supplierId?: number): Promise<Paged<any>> {
-    const { clause, params } = this.filters(status, supplierId);
+  async findAll(paging: { page: number; pageSize: number; offset: number }, status?: PaymentStatusFilter, supplierId?: number, search?: string): Promise<Paged<any>> {
+    const { clause, params } = this.filters(status, supplierId, search);
     const [countRows] = await this.pool.query<RowDataPacket[]>(`SELECT COUNT(*) AS total ${FROM} ${clause}`, params);
     const [rows] = await this.pool.query<RowDataPacket[]>(
       `${SELECT} ${clause} ORDER BY pi.invoice_date DESC, pi.id DESC LIMIT ? OFFSET ?`,

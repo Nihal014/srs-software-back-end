@@ -14,6 +14,7 @@ import {
   todayStr,
 } from './sales-docs.interface.js';
 import type { CreateQuotationDto } from './dto/sales-docs.dto.js';
+import { searchClause, whereOf } from '../common/search.util.js';
 
 const TOTAL = `(SELECT COALESCE(SUM(${lineAmountSql('l.qty', 'l.rate', 'l.tax_percent', 'l.discount')}), 0)
                   FROM quotation_lines l WHERE l.quotation_id = q.id)`;
@@ -25,10 +26,14 @@ export class QuotationsService {
     private readonly orders: SalesOrdersService,
   ) {}
 
-  async findAll(paging: { page: number; pageSize: number; offset: number }, status?: number): Promise<Paged<any>> {
-    const where = status ? 'WHERE q.status = ?' : '';
-    const params = status ? [status] : [];
-    const [countRows] = await this.pool.query<RowDataPacket[]>(`SELECT COUNT(*) AS total FROM quotations q ${where}`, params);
+  async findAll(paging: { page: number; pageSize: number; offset: number }, status?: number, search?: string): Promise<Paged<any>> {
+    const s = searchClause(search, ['q.quotation_number', 'c.name', 'c.code']);
+    const where = whereOf([status ? 'q.status = ?' : '', s.sql]);
+    const params = [...(status ? [status] : []), ...s.params];
+    const [countRows] = await this.pool.query<RowDataPacket[]>(
+      `SELECT COUNT(*) AS total FROM quotations q JOIN customers c ON c.id = q.customer_id ${where}`,
+      params,
+    );
     const [rows] = await this.pool.query<RowDataPacket[]>(
       `SELECT q.id, q.quotation_number, q.status, DATE_FORMAT(q.quotation_date, '%Y-%m-%d') AS quotation_date,
               DATE_FORMAT(q.valid_until, '%Y-%m-%d') AS valid_until, (q.status = ${QUOTATION_STATUS.Open} AND q.valid_until < CURDATE()) AS is_expired,

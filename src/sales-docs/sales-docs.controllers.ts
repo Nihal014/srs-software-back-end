@@ -57,8 +57,8 @@ export class QuotationsController {
   constructor(private readonly quotations: QuotationsService) {}
 
   @Get()
-  findAll(@Query('page') page?: string, @Query('pageSize') pageSize?: string, @Query('status') status?: string) {
-    return this.quotations.findAll(parsePaging(page ?? '1', pageSize)!, num(status));
+  findAll(@Query('page') page?: string, @Query('pageSize') pageSize?: string, @Query('status') status?: string, @Query('search') search?: string) {
+    return this.quotations.findAll(parsePaging(page ?? '1', pageSize)!, num(status), search);
   }
 
   @Get(':id')
@@ -99,8 +99,8 @@ export class SalesOrdersController {
   constructor(private readonly orders: SalesOrdersService) {}
 
   @Get()
-  findAll(@Query('page') page?: string, @Query('pageSize') pageSize?: string, @Query('status') status?: string) {
-    return this.orders.findAll(parsePaging(page ?? '1', pageSize)!, num(status));
+  findAll(@Query('page') page?: string, @Query('pageSize') pageSize?: string, @Query('status') status?: string, @Query('search') search?: string) {
+    return this.orders.findAll(parsePaging(page ?? '1', pageSize)!, num(status), search);
   }
 
   @Get(':id')
@@ -125,8 +125,8 @@ export class DeliveryNotesController {
   constructor(private readonly notes: DeliveryNotesService) {}
 
   @Get()
-  findAll(@Query('page') page?: string, @Query('pageSize') pageSize?: string) {
-    return this.notes.findAll(parsePaging(page ?? '1', pageSize)!);
+  findAll(@Query('page') page?: string, @Query('pageSize') pageSize?: string, @Query('search') search?: string) {
+    return this.notes.findAll(parsePaging(page ?? '1', pageSize)!, search);
   }
 
   // Static route: must stay above ':id'.
@@ -157,9 +157,10 @@ export class SalesInvoicesController {
     @Query('pageSize') pageSize?: string,
     @Query('status') status?: string,
     @Query('customerId') customerId?: string,
+    @Query('search') search?: string,
   ) {
     const filter = PAYMENT_STATUS_FILTER.includes(status as PaymentStatusFilter) ? (status as PaymentStatusFilter) : undefined;
-    return this.invoices.findAll(parsePaging(page ?? '1', pageSize)!, filter, num(customerId));
+    return this.invoices.findAll(parsePaging(page ?? '1', pageSize)!, filter, num(customerId), search);
   }
 
   // Static routes: must stay above ':id'.
@@ -206,8 +207,8 @@ export class SalesReturnsController {
   constructor(private readonly returns: SalesReturnsService) {}
 
   @Get()
-  findAll(@Query('page') page?: string, @Query('pageSize') pageSize?: string) {
-    return this.returns.findAll(parsePaging(page ?? '1', pageSize)!);
+  findAll(@Query('page') page?: string, @Query('pageSize') pageSize?: string, @Query('search') search?: string) {
+    return this.returns.findAll(parsePaging(page ?? '1', pageSize)!, search);
   }
 
   // Static route: must stay above ':id'.

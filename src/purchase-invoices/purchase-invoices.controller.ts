@@ -20,9 +20,10 @@ export class PurchaseInvoicesController {
     @Query('pageSize') pageSize?: string,
     @Query('status') status?: string,
     @Query('supplierId') supplierId?: string,
+    @Query('search') search?: string,
   ) {
     const filter = PAYMENT_STATUS_FILTER.includes(status as PaymentStatusFilter) ? (status as PaymentStatusFilter) : undefined;
-    return this.invoices.findAll(parsePaging(page ?? '1', pageSize)!, filter, Number(supplierId) || undefined);
+    return this.invoices.findAll(parsePaging(page ?? '1', pageSize)!, filter, Number(supplierId) || undefined, search);
   }
 
   // Static routes: must stay above ':id'.

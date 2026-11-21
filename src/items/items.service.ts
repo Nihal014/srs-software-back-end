@@ -4,22 +4,9 @@ import { DB_POOL } from '../config/database.module.js';
 import type { Item } from './item.interface.js';
 import type { UpsertItemDto } from './dto/upsert-item.dto.js';
 import type { Paged } from '../common/pagination.util.js';
+import { codeLetters } from '../common/code.util.js';
 
 type Paging = { page: number; pageSize: number; offset: number };
-
-/**
- * The letters a code carries for an item's name, in the style the client already uses:
- * several words -> their first letters (Red chilli powder = RCP, Biriyani Masala = BM, up to three);
- * one word -> its first letter and its last consonant (Maida = MD, Salt = ST, Potato = PT).
- */
-export function nameLetters(name: string): string {
-  const words = name.toUpperCase().replace(/[^A-Z0-9 ]/g, ' ').split(/\s+/).filter(Boolean);
-  if (words.length >= 2) return words.slice(0, 3).map((w) => w[0]).join('');
-  const word = words[0] ?? '';
-  if (word.length <= 1) return word;
-  const lastConsonant = [...word.slice(1)].reverse().find((ch) => !'AEIOU'.includes(ch) && /[A-Z]/.test(ch));
-  return word[0] + (lastConsonant ?? word[1]);
-}
 
 @Injectable()
 export class ItemsService {
@@ -89,7 +76,7 @@ export class ItemsService {
       [`${prefix}-%`],
     );
     const next = Number(rows[0].last_number) + 1;
-    const letters = name ? nameLetters(name) : '';
+    const letters = name ? codeLetters(name) : '';
     const number = String(next).padStart(5, '0');
     return { prefix, number: next, code: letters ? `${prefix}-${letters}-${number}` : `${prefix}-${number}` };
   }

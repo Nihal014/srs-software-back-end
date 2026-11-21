@@ -14,12 +14,14 @@ import type { UpdatePoDto } from './dto/update-po.dto.js';
 import type { PoLineDto } from './dto/po-line.dto.js';
 import { PO_STATUS, PO_STATUS_LABEL } from './po.interface.js';
 import type { PoStatus } from './po.interface.js';
+import { searchClause, whereOf } from '../common/search.util.js';
 
 export const APPROVAL_THRESHOLD = 50000;
 
 function lineTotal(l: { qtyOrdered: number; rate: number; tax_percent: number; discount: number }) {
+  // Each line is rounded to the paisa, so the lines add up to the document total.
   const gross = l.qtyOrdered * l.rate - l.discount;
-  return gross + (gross * l.tax_percent) / 100;
+  return Math.round((gross + (gross * l.tax_percent) / 100) * 100) / 100;
 }
 
 @Injectable()
@@ -46,15 +48,16 @@ export class PurchaseOrdersService {
    * "outstanding elsewhere" checks etc.); with `paging` set, returns `{rows, total, page, pageSize}`
    * for the paginated PO list screen. */
   async findAll(status?: PoStatus): Promise<any[]>;
-  async findAll(status: PoStatus | undefined, paging: { page: number; pageSize: number; offset: number }): Promise<Paged<any>>;
-  async findAll(status?: PoStatus, paging?: { page: number; pageSize: number; offset: number }) {
-    const where = `WHERE (? IS NULL OR po.status = ?)`;
-    const params = [status ?? null, status ?? null];
+  async findAll(status: PoStatus | undefined, paging: { page: number; pageSize: number; offset: number }, search?: string): Promise<Paged<any>>;
+  async findAll(status?: PoStatus, paging?: { page: number; pageSize: number; offset: number }, search?: string) {
+    const s = searchClause(search, ['po.po_number', 's.name', 's.code']);
+    const where = `WHERE (? IS NULL OR po.status = ?)${s.sql ? ' AND ' + s.sql : ''}`;
+    const params = [status ?? null, status ?? null, ...s.params];
 
     let total: number | null = null;
     if (paging) {
       const [countRows] = await this.pool.query<RowDataPacket[]>(
-        `SELECT COUNT(*) AS total FROM purchase_orders po ${where}`,
+        `SELECT COUNT(*) AS total FROM purchase_orders po JOIN suppliers s ON s.id = po.supplier_id ${where}`,
         params,
       );
       total = Number(countRows[0].total);
@@ -73,7 +76,7 @@ export class PurchaseOrdersService {
          LEFT JOIN (
            SELECT purchase_order_id,
                   SUM(qty_ordered) AS qty_ordered,
-                  SUM(qty_ordered * rate - discount + (qty_ordered * rate - discount) * tax_percent / 100) AS value
+                  SUM(ROUND(qty_ordered * rate - discount + (qty_ordered * rate - discount) * tax_percent / 100, 2)) AS value
              FROM purchase_order_lines
             GROUP BY purchase_order_id
          ) lt ON lt.purchase_order_id = po.id
@@ -168,11 +171,12 @@ export class PurchaseOrdersService {
       await conn.beginTransaction();
       const [result] = await conn.query<any>(
         `INSERT INTO purchase_orders
-           (po_number, supplier_id, status, delivery_location, expected_date, payment_terms, remarks)
-         VALUES ('', ?, ?, ?, ?, ?, ?)`,
+           (po_number, supplier_id, status, send_to_supplier, delivery_location, expected_date, payment_terms, remarks)
+         VALUES ('', ?, ?, ?, ?, ?, ?, ?)`,
         [
           dto.supplierId,
           PO_STATUS.Draft,
+          dto.sendToSupplier ? 1 : 0,
           dto.deliveryLocation ?? 'Kollam Production Unit',
           dto.expectedDate ?? null,
           dto.paymentTerms ?? 'Net 15 days',
@@ -195,11 +199,12 @@ export class PurchaseOrdersService {
 
   private async insertLines(conn: PoolConnection, poId: number, lines: PoLineDto[]) {
     for (const l of lines) {
+      // The target price is the item's stored price right now, taken by the system (it cannot be typed or changed).
       await conn.query(
         `INSERT INTO purchase_order_lines
-           (purchase_order_id, item_id, qty_ordered, rate, tax_percent, discount)
-         VALUES (?, ?, ?, ?, ?, ?)`,
-        [poId, l.itemId, l.qtyOrdered, l.rate, l.taxPercent, l.discount],
+           (purchase_order_id, item_id, qty_ordered, rate, target_rate, tax_percent, discount)
+         SELECT ?, i.id, ?, ?, i.rate, ?, ? FROM items i WHERE i.id = ?`,
+        [poId, l.qtyOrdered, l.rate, l.taxPercent, l.discount, l.itemId],
       );
     }
   }
@@ -224,6 +229,7 @@ export class PurchaseOrdersService {
       if (dto.expectedDate !== undefined) { fields.push('expected_date = ?'); values.push(dto.expectedDate); }
       if (dto.paymentTerms !== undefined) { fields.push('payment_terms = ?'); values.push(dto.paymentTerms); }
       if (dto.remarks !== undefined) { fields.push('remarks = ?'); values.push(dto.remarks); }
+      if (dto.sendToSupplier !== undefined) { fields.push('send_to_supplier = ?'); values.push(dto.sendToSupplier ? 1 : 0); }
       if (fields.length) {
         values.push(id);
         await conn.query(`UPDATE purchase_orders SET ${fields.join(', ')} WHERE id = ?`, values);
@@ -280,6 +286,12 @@ export class PurchaseOrdersService {
   }
 
   async sendToSupplier(id: number) {
+    const po = await this.findOne(id);
+    if (!po.send_to_supplier) {
+      throw new BadRequestException(
+        `${po.po_number} is not marked to be sent to the supplier. Goods can be received against it as soon as it is approved.`,
+      );
+    }
     await this.transition(id, PO_STATUS.Approved, PO_STATUS.SentToSupplier);
     return this.findOne(id);
   }
@@ -303,14 +315,17 @@ export class PurchaseOrdersService {
     );
     const { ordered, received } = rows[0];
     const [poRows] = await conn.query<RowDataPacket[]>(
-      'SELECT status FROM purchase_orders WHERE id = ? FOR UPDATE',
+      'SELECT status, send_to_supplier FROM purchase_orders WHERE id = ? FOR UPDATE',
       [poId],
     );
     const status = poRows[0].status as PoStatus;
+    const mustBeSent = !!poRows[0].send_to_supplier;
+    // An order that is not sent to the supplier is receivable straight from Approved.
     const receivableStatuses: PoStatus[] = [PO_STATUS.SentToSupplier, PO_STATUS.PartiallyReceived, PO_STATUS.FullyReceived];
+    if (!mustBeSent) receivableStatuses.push(PO_STATUS.Approved);
     if (!receivableStatuses.includes(status)) return;
-    const nextStatus: PoStatus =
-      received <= 0 ? PO_STATUS.SentToSupplier : received < ordered ? PO_STATUS.PartiallyReceived : PO_STATUS.FullyReceived;
+    const untouched: PoStatus = mustBeSent ? PO_STATUS.SentToSupplier : PO_STATUS.Approved;
+    const nextStatus: PoStatus = received <= 0 ? untouched : received < ordered ? PO_STATUS.PartiallyReceived : PO_STATUS.FullyReceived;
     if (nextStatus !== status) {
       await conn.query('UPDATE purchase_orders SET status = ? WHERE id = ?', [nextStatus, poId]);
     }

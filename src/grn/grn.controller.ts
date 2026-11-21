@@ -8,9 +8,9 @@ export class GrnController {
   constructor(private readonly grn: GrnService) {}
 
   @Get()
-  findAll(@Query('page') page?: string, @Query('pageSize') pageSize?: string) {
+  findAll(@Query('page') page?: string, @Query('pageSize') pageSize?: string, @Query('search') search?: string) {
     const paging = parsePaging(page, pageSize);
-    return paging ? this.grn.findAll(paging) : this.grn.findAll();
+    return paging ? this.grn.findAll(paging, search) : this.grn.findAll();
   }
 
   @Get('new-context')

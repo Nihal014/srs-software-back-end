@@ -4,13 +4,21 @@ import { DB_POOL } from '../config/database.module.js';
 import type { Paged } from '../common/pagination.util.js';
 import { docNumber, round2, round3, todayStr } from './sales-docs.interface.js';
 import type { CreateSalesReturnDto } from './dto/sales-docs.dto.js';
+import { searchClause, whereOf } from '../common/search.util.js';
 
 @Injectable()
 export class SalesReturnsService {
   constructor(@Inject(DB_POOL) private readonly pool: Pool) {}
 
-  async findAll(paging: { page: number; pageSize: number; offset: number }): Promise<Paged<any>> {
-    const [countRows] = await this.pool.query<RowDataPacket[]>('SELECT COUNT(*) AS total FROM sales_returns');
+  async findAll(paging: { page: number; pageSize: number; offset: number }, search?: string): Promise<Paged<any>> {
+    const s = searchClause(search, ['r.return_number', 'si.invoice_number', 'c.name', 'c.code']);
+    const where = whereOf([s.sql]);
+    const [countRows] = await this.pool.query<RowDataPacket[]>(
+      `SELECT COUNT(*) AS total FROM sales_returns r
+         JOIN sales_invoices si ON si.id = r.sales_invoice_id
+         JOIN customers c ON c.id = r.customer_id ${where}`,
+      s.params,
+    );
     const [rows] = await this.pool.query<RowDataPacket[]>(
       `SELECT r.id, r.return_number, DATE_FORMAT(r.return_date, '%Y-%m-%d') AS return_date, r.total_amount,
               si.id AS invoice_id, si.invoice_number, c.name AS customer_name,
@@ -19,9 +27,10 @@ export class SalesReturnsService {
          FROM sales_returns r
          JOIN sales_invoices si ON si.id = r.sales_invoice_id
          JOIN customers c ON c.id = r.customer_id
+         ${where}
         ORDER BY r.return_date DESC, r.id DESC
         LIMIT ? OFFSET ?`,
-      [paging.pageSize, paging.offset],
+      [...s.params, paging.pageSize, paging.offset],
     );
     return { rows, total: Number(countRows[0].total), page: paging.page, pageSize: paging.pageSize };
   }

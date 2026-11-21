@@ -8,9 +8,11 @@ export class PoLineDto {
   @IsPositive()
   qtyOrdered!: number;
 
-  @IsNumber()
+  // Up to 6 decimals: a net-price order (10 kg for Rs 2000) works the unit rate out from the total.
+  @IsNumber({ maxDecimalPlaces: 6 })
   @Min(0)
   rate!: number;
+
 
   @IsNumber()
   @Min(0)

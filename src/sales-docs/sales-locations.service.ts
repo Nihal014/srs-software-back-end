@@ -2,6 +2,7 @@ import { ConflictException, Inject, Injectable, NotFoundException } from '@nestj
 import type { Pool, RowDataPacket } from 'mysql2/promise';
 import { DB_POOL } from '../config/database.module.js';
 import type { UpsertSalesLocationDto } from './dto/sales-docs.dto.js';
+import { PLACEHOLDER_CODE_SQL, entityCode } from '../common/code.util.js';
 
 @Injectable()
 export class SalesLocationsService {
@@ -19,16 +20,24 @@ export class SalesLocationsService {
     return rows[0] ?? null;
   }
 
+  /** The code is SLC-, the first letter of each word of the name and the row id (SLC-KRV-00003). */
   async create(dto: UpsertSalesLocationDto) {
+    const conn = await this.pool.getConnection();
     try {
-      const [result] = await this.pool.query<any>('INSERT INTO sales_locations (name, address) VALUES (?, ?)', [
+      await conn.beginTransaction();
+      const [result] = await conn.query<any>(`INSERT INTO sales_locations (code, name, address) VALUES (${PLACEHOLDER_CODE_SQL}, ?, ?)`, [
         dto.name.trim(),
         dto.address?.trim() || null,
       ]);
+      await conn.query('UPDATE sales_locations SET code = ? WHERE id = ?', [entityCode('SLC', dto.name, result.insertId), result.insertId]);
+      await conn.commit();
       return (await this.findById(result.insertId))!;
     } catch (err: any) {
+      await conn.rollback();
       if (err?.code === 'ER_DUP_ENTRY') throw new ConflictException(`A sales location named "${dto.name.trim()}" already exists.`);
       throw err;
+    } finally {
+      conn.release();
     }
   }
 

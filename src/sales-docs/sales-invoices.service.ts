@@ -16,6 +16,7 @@ import {
   todayStr,
 } from './sales-docs.interface.js';
 import type { CreateSalesInvoiceDto, RecordSalesPaymentDto } from './dto/sales-docs.dto.js';
+import { searchClause, whereOf } from '../common/search.util.js';
 
 // paid = money received; credited = value of goods the customer sent back (sales returns).
 const PAID = 'COALESCE(p.paid, 0)';
@@ -37,9 +38,14 @@ const COLUMNS = `
 export class SalesInvoicesService {
   constructor(@Inject(DB_POOL) private readonly pool: Pool) {}
 
-  private filters(status?: PaymentStatusFilter, customerId?: number) {
+  private filters(status?: PaymentStatusFilter, customerId?: number, search?: string) {
     const where: string[] = [];
     const params: unknown[] = [];
+    const s = searchClause(search, ['si.invoice_number', 'c.name', 'c.code']);
+    if (s.sql) {
+      where.push(s.sql);
+      params.push(...s.params);
+    }
     if (customerId) {
       where.push('si.customer_id = ?');
       params.push(customerId);
@@ -51,8 +57,8 @@ export class SalesInvoicesService {
     return { clause: where.length ? `WHERE ${where.map((w) => `(${w})`).join(' AND ')}` : '', params };
   }
 
-  async findAll(paging: { page: number; pageSize: number; offset: number }, status?: PaymentStatusFilter, customerId?: number): Promise<Paged<any>> {
-    const { clause, params } = this.filters(status, customerId);
+  async findAll(paging: { page: number; pageSize: number; offset: number }, status?: PaymentStatusFilter, customerId?: number, search?: string): Promise<Paged<any>> {
+    const { clause, params } = this.filters(status, customerId, search);
     const [countRows] = await this.pool.query<RowDataPacket[]>(`SELECT COUNT(*) AS total ${FROM} ${clause}`, params);
     const [rows] = await this.pool.query<RowDataPacket[]>(
       `SELECT ${COLUMNS} ${FROM} ${clause} ORDER BY si.invoice_date DESC, si.id DESC LIMIT ? OFFSET ?`,

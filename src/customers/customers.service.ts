@@ -3,6 +3,9 @@ import type { Pool, RowDataPacket } from 'mysql2/promise';
 import { DB_POOL } from '../config/database.module.js';
 import { RECEIPT_SOURCE } from '../accounts/accounts.interface.js';
 import type { UpsertCustomerDto } from './dto/upsert-customer.dto.js';
+import { PLACEHOLDER_CODE_SQL, entityCode } from '../common/code.util.js';
+import { searchClause, whereOf } from '../common/search.util.js';
+import type { Paged } from '../common/pagination.util.js';
 
 // Totals are derived: what the customer was sold, what they paid (receipts of type "customer payment"
 // linked to them), and the difference. Receipts not linked to a customer are not counted here.
@@ -22,9 +25,20 @@ function withOutstanding(row: RowDataPacket): Record<string, any> {
 export class CustomersService {
   constructor(@Inject(DB_POOL) private readonly pool: Pool) {}
 
-  async findAll(includeInactive: boolean) {
-    const [rows] = await this.pool.query<RowDataPacket[]>(`${SELECT} ${includeInactive ? '' : 'WHERE c.is_active = 1'} ORDER BY c.name`);
-    return rows.map(withOutstanding);
+  /** Without `paging` this is the plain array (dropdowns need every customer). With `paging` it returns `{rows, total, page, pageSize}`
+   * for the Customers screen, filtered by `search` (name, code, contact, phone, email or GSTIN). */
+  async findAll(includeInactive: boolean): Promise<Record<string, any>[]>;
+  async findAll(includeInactive: boolean, paging: { page: number; pageSize: number; offset: number }, search?: string): Promise<Paged<Record<string, any>>>;
+  async findAll(includeInactive: boolean, paging?: { page: number; pageSize: number; offset: number }, search?: string) {
+    const s = searchClause(search, ['c.name', 'c.code', 'c.contact_person', 'c.phone', 'c.email', 'c.gstin']);
+    const where = whereOf([includeInactive ? '' : 'c.is_active = 1', s.sql]);
+    if (!paging) {
+      const [rows] = await this.pool.query<RowDataPacket[]>(`${SELECT} ${where} ORDER BY c.name`, s.params);
+      return rows.map(withOutstanding);
+    }
+    const [countRows] = await this.pool.query<RowDataPacket[]>(`SELECT COUNT(*) AS total FROM customers c ${where}`, s.params);
+    const [rows] = await this.pool.query<RowDataPacket[]>(`${SELECT} ${where} ORDER BY c.name LIMIT ? OFFSET ?`, [...s.params, paging.pageSize, paging.offset]);
+    return { rows: rows.map(withOutstanding), total: Number(countRows[0].total), page: paging.page, pageSize: paging.pageSize };
   }
 
   async findById(id: number) {
@@ -45,17 +59,25 @@ export class CustomersService {
     ];
   }
 
+  /** The code is CUS-, the first letter of each word of the name and the row id (CUS-HSP-00001). */
   async create(dto: UpsertCustomerDto) {
+    const conn = await this.pool.getConnection();
     try {
-      const [result] = await this.pool.query<any>(
-        `INSERT INTO customers (name, contact_person, phone, email, address, gstin, payment_terms, credit_limit)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+      await conn.beginTransaction();
+      const [result] = await conn.query<any>(
+        `INSERT INTO customers (code, name, contact_person, phone, email, address, gstin, payment_terms, credit_limit)
+         VALUES (${PLACEHOLDER_CODE_SQL}, ?, ?, ?, ?, ?, ?, ?, ?)`,
         this.values(dto),
       );
+      await conn.query('UPDATE customers SET code = ? WHERE id = ?', [entityCode('CUS', dto.name, result.insertId), result.insertId]);
+      await conn.commit();
       return (await this.findById(result.insertId))!;
     } catch (err: any) {
+      await conn.rollback();
       if (err?.code === 'ER_DUP_ENTRY') throw new ConflictException(`A customer named "${dto.name.trim()}" already exists.`);
       throw err;
+    } finally {
+      conn.release();
     }
   }
 

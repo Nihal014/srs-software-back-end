@@ -1,4 +1,5 @@
 import { ConflictException, Inject, Injectable, NotFoundException } from '@nestjs/common';
+import { PLACEHOLDER_CODE_SQL, entityCode } from '../common/code.util.js';
 import type { Pool, RowDataPacket } from 'mysql2/promise';
 import { DB_POOL } from '../config/database.module.js';
 import type { BundleProduct, BundleProductDetail } from './bundle.interface.js';
@@ -57,16 +58,22 @@ export class BundleProductsService {
       try {
         [result] = await conn.query<any>(
           `INSERT INTO bundle_products (code, name, output_unit, selling_price, is_active)
-           VALUES (?, ?, ?, ?, ?)`,
-          [dto.code.trim().toUpperCase(), dto.name.trim(), dto.outputUnit, dto.sellingPrice, dto.isActive ?? true],
+           VALUES (${dto.code?.trim() ? '?' : PLACEHOLDER_CODE_SQL}, ?, ?, ?, ?)`,
+          [...(dto.code?.trim() ? [dto.code.trim().toUpperCase()] : []), dto.name.trim(), dto.outputUnit, dto.sellingPrice, dto.isActive ?? true],
         );
       } catch (err: any) {
         if (err?.code === 'ER_DUP_ENTRY') {
-          throw new ConflictException(`Bundle code "${dto.code.trim().toUpperCase()}" already exists.`);
+          throw new ConflictException(
+            dto.code?.trim() ? `Recipe code "${dto.code.trim().toUpperCase()}" already exists.` : `A recipe named "${dto.name.trim()}" already exists.`,
+          );
         }
         throw err;
       }
       const bundleId = result.insertId;
+      // No code typed: FG-, the first letter of each word of the name and the row id (FG-CR-00002).
+      if (!dto.code?.trim()) {
+        await conn.query('UPDATE bundle_products SET code = ? WHERE id = ?', [entityCode('FG', dto.name, bundleId), bundleId]);
+      }
 
       for (const line of dto.bomLines) {
         await conn.query(
@@ -96,7 +103,7 @@ export class BundleProductsService {
         await conn.query(
           `UPDATE bundle_products SET code = ?, name = ?, output_unit = ?, selling_price = ?, is_active = ? WHERE id = ?`,
           [
-            dto.code.trim().toUpperCase(),
+            dto.code?.trim() ? dto.code.trim().toUpperCase() : existing.code,
             dto.name.trim(),
             dto.outputUnit,
             dto.sellingPrice,
@@ -106,7 +113,7 @@ export class BundleProductsService {
         );
       } catch (err: any) {
         if (err?.code === 'ER_DUP_ENTRY') {
-          throw new ConflictException(`Bundle code "${dto.code.trim().toUpperCase()}" already exists.`);
+          throw new ConflictException(`Recipe code "${dto.code?.trim().toUpperCase()}" already exists.`);
         }
         throw err;
       }

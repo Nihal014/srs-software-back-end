@@ -3,12 +3,15 @@ import type { Pool, RowDataPacket } from 'mysql2/promise';
 import { DB_POOL } from '../config/database.module.js';
 import type { Paged } from '../common/pagination.util.js';
 import type { AdjustBatchDto } from './dto/adjust-batch.dto.js';
+import { searchClause, whereOf } from '../common/search.util.js';
 
-const BATCH_SELECT = `
+const BATCH_SELECT_COLUMNS = `
   SELECT b.*, i.name AS item_name, i.unit, i.rate AS item_rate, ic.name AS category_name, loc.name AS location_name,
          gl.grn_id, g.grn_number, g.purchase_order_id, po.po_number,
          (b.qty_received - b.qty_consumed + b.qty_adjusted) AS qty_available,
-         DATEDIFF(b.expiry_date, CURDATE()) AS days_to_expiry
+         DATEDIFF(b.expiry_date, CURDATE()) AS days_to_expiry`;
+
+const BATCH_FROM = `
     FROM batches b
     JOIN items i ON i.id = b.item_id
     LEFT JOIN item_categories ic ON ic.id = i.category_id
@@ -18,6 +21,8 @@ const BATCH_SELECT = `
     JOIN purchase_orders po ON po.id = g.purchase_order_id
 `;
 
+const BATCH_SELECT = `${BATCH_SELECT_COLUMNS}${BATCH_FROM}`;
+
 @Injectable()
 export class BatchesService {
   constructor(@Inject(DB_POOL) private readonly pool: Pool) {}
@@ -26,13 +31,14 @@ export class BatchesService {
    * to aggregate usable/expired quantity per item, so it always calls this unpaginated. With
    * `paging` set, returns `{rows, total, page, pageSize}` for the paginated Batches & Expiry tab. */
   async findAll(): Promise<any[]>;
-  async findAll(paging: { page: number; pageSize: number; offset: number }, locationId?: number): Promise<Paged<any>>;
-  async findAll(paging?: { page: number; pageSize: number; offset: number }, locationId?: number) {
-    const where = locationId ? 'WHERE b.location_id = ?' : '';
-    const whereParams = locationId ? [locationId] : [];
+  async findAll(paging: { page: number; pageSize: number; offset: number }, locationId?: number, search?: string): Promise<Paged<any>>;
+  async findAll(paging?: { page: number; pageSize: number; offset: number }, locationId?: number, search?: string) {
+    const s = searchClause(search, ['b.batch_number', 'i.name', 'i.code', 'loc.name', 'g.grn_number', 'po.po_number']);
+    const where = whereOf([locationId ? 'b.location_id = ?' : '', s.sql]);
+    const whereParams = [...(locationId ? [locationId] : []), ...s.params];
     let total: number | null = null;
     if (paging) {
-      const [countRows] = await this.pool.query<RowDataPacket[]>(`SELECT COUNT(*) AS total FROM batches b ${where}`, whereParams);
+      const [countRows] = await this.pool.query<RowDataPacket[]>(`SELECT COUNT(*) AS total ${BATCH_FROM} ${where}`, whereParams);
       total = Number(countRows[0].total);
     }
     const limitClause = paging ? 'LIMIT ? OFFSET ?' : '';

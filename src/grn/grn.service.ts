@@ -7,8 +7,20 @@ import { PO_STATUS, PO_STATUS_LABEL, type PoStatus } from '../purchase-orders/po
 import type { Paged } from '../common/pagination.util.js';
 import { mnemonicFor, shelfLifeDaysFor } from './batch-code.js';
 import type { CreateGrnDto } from './dto/create-grn.dto.js';
+import { searchClause, whereOf } from '../common/search.util.js';
 
 const RECEIVABLE_STATUSES: number[] = [PO_STATUS.SentToSupplier, PO_STATUS.PartiallyReceived];
+
+/** Goods can be received against an order that was sent (or part received), or - when it is not marked to be sent to the supplier - as soon as it is approved. */
+const isReceivable = (po: { status: number; send_to_supplier: number | boolean }) =>
+  RECEIVABLE_STATUSES.includes(po.status) || (po.status === PO_STATUS.Approved && !po.send_to_supplier);
+
+function notReceivableMessage(po: { status: number; send_to_supplier: number | boolean }) {
+  if (po.status === PO_STATUS.Approved && po.send_to_supplier) {
+    return 'This order is marked to be sent to the supplier. Send it to the supplier first, then goods can be received.';
+  }
+  return `Cannot raise a GRN against a PO in status ${PO_STATUS_LABEL[po.status as PoStatus]}.`;
+}
 
 function toDateStr(d: Date) {
   return d.toISOString().slice(0, 10);
@@ -25,11 +37,18 @@ export class GrnService {
   /** With `paging` omitted, returns the plain array as before; with `paging` set, returns
    * `{rows, total, page, pageSize}` for the paginated GRN list screen. */
   async findAll(): Promise<any[]>;
-  async findAll(paging: { page: number; pageSize: number; offset: number }): Promise<Paged<any>>;
-  async findAll(paging?: { page: number; pageSize: number; offset: number }) {
+  async findAll(paging: { page: number; pageSize: number; offset: number }, search?: string): Promise<Paged<any>>;
+  async findAll(paging?: { page: number; pageSize: number; offset: number }, search?: string) {
+    const s = searchClause(search, ['g.grn_number', 'po.po_number', 's.name', 's.code']);
+    const where = whereOf([s.sql]);
     let total: number | null = null;
     if (paging) {
-      const [countRows] = await this.pool.query<RowDataPacket[]>('SELECT COUNT(*) AS total FROM grns');
+      const [countRows] = await this.pool.query<RowDataPacket[]>(
+        `SELECT COUNT(*) AS total FROM grns g
+           JOIN purchase_orders po ON po.id = g.purchase_order_id
+           JOIN suppliers s ON s.id = po.supplier_id ${where}`,
+        s.params,
+      );
       total = Number(countRows[0].total);
     }
     const limitClause = paging ? 'LIMIT ? OFFSET ?' : '';
@@ -44,10 +63,11 @@ export class GrnService {
          JOIN purchase_orders po ON po.id = g.purchase_order_id
          JOIN suppliers s ON s.id = po.supplier_id
          JOIN grn_lines gl ON gl.grn_id = g.id
+         ${where}
         GROUP BY g.id
         ORDER BY g.received_date DESC, g.id DESC
         ${limitClause}`,
-      paging ? [paging.pageSize, paging.offset] : [],
+      paging ? [...s.params, paging.pageSize, paging.offset] : s.params,
     );
     return paging ? { rows, total: total!, page: paging.page, pageSize: paging.pageSize } : rows;
   }
@@ -87,10 +107,8 @@ export class GrnService {
     );
     const po = poRows[0];
     if (!po) throw new NotFoundException(`Purchase order ${poId} not found`);
-    if (!RECEIVABLE_STATUSES.includes(po.status)) {
-      throw new BadRequestException(
-        `Cannot raise a GRN against a PO in status ${PO_STATUS_LABEL[po.status as PoStatus]}; it must be Sent to Supplier or Partially Received.`,
-      );
+    if (!isReceivable(po as any)) {
+      throw new BadRequestException(notReceivableMessage(po as any));
     }
 
     const [lines] = await this.pool.query<RowDataPacket[]>(
@@ -143,10 +161,8 @@ export class GrnService {
       );
       const po = poRows[0];
       if (!po) throw new NotFoundException(`Purchase order ${dto.poId} not found`);
-      if (!RECEIVABLE_STATUSES.includes(po.status)) {
-        throw new ConflictException(
-          `Cannot raise a GRN against a PO in status ${PO_STATUS_LABEL[po.status as PoStatus]}.`,
-        );
+      if (!isReceivable(po as any)) {
+        throw new ConflictException(notReceivableMessage(po as any));
       }
 
       const [poLineRows] = await conn.query<RowDataPacket[]>(

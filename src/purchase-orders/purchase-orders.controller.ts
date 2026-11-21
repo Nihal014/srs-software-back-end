@@ -17,10 +17,11 @@ export class PurchaseOrdersController {
     @Query('status', new ParseIntPipe({ optional: true })) status?: number,
     @Query('page') page?: string,
     @Query('pageSize') pageSize?: string,
+    @Query('search') search?: string,
   ) {
     const paging = parsePaging(page, pageSize);
     return paging
-      ? this.purchaseOrders.findAll(status as PoStatus | undefined, paging)
+      ? this.purchaseOrders.findAll(status as PoStatus | undefined, paging, search)
       : this.purchaseOrders.findAll(status as PoStatus | undefined);
   }
 

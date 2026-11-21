@@ -25,9 +25,11 @@ export class BomLineDto {
 }
 
 export class UpsertBundleProductDto {
+  // Left out when creating = generated (FG-<first letter of each name word>-<number>). On an update, left out = keep the current code.
+  @IsOptional()
   @IsString()
   @MinLength(2)
-  code!: string;
+  code?: string;
 
   @IsString()
   @MinLength(2)

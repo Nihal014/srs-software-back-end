@@ -12,8 +12,8 @@ export class ProductTransfersController {
   constructor(private readonly transfers: ProductTransfersService) {}
 
   @Get()
-  findAll(@Query('page') page: string | undefined, @Query('pageSize') pageSize: string | undefined) {
-    return this.transfers.findAll(parsePaging(page ?? '1', pageSize)!);
+  findAll(@Query('page') page: string | undefined, @Query('pageSize') pageSize: string | undefined, @Query('search') search?: string) {
+    return this.transfers.findAll(parsePaging(page ?? '1', pageSize)!, search);
   }
 
   // Static routes (stock, new-context) must stay above ':id'.

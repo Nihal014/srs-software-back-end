@@ -42,16 +42,17 @@ export class DashboardService {
     return { count: num(count[0].n), items };
   }
 
-  /** POs sent to the supplier that still have goods to come. `overdue` = past their expected date. */
+  /** POs that still have goods to come: sent / part received, or approved without a send-to-supplier step. `overdue` = past their expected date. */
   private async awaitingReceipt() {
     const statuses = [PO_STATUS.SentToSupplier, PO_STATUS.PartiallyReceived];
-    const count = await this.rows('SELECT COUNT(*) AS n FROM purchase_orders WHERE status IN (?)', [statuses]);
+    const waiting = `(status IN (?) OR (status = ${PO_STATUS.Approved} AND send_to_supplier = 0))`;
+    const count = await this.rows(`SELECT COUNT(*) AS n FROM purchase_orders WHERE ${waiting}`, [statuses]);
     const items = await this.rows(
       `SELECT po.id, po.po_number, s.name AS supplier_name,
               DATE_FORMAT(po.expected_date, '%Y-%m-%d') AS expected_date,
               (po.expected_date IS NOT NULL AND po.expected_date < CURDATE()) AS overdue
          FROM purchase_orders po JOIN suppliers s ON s.id = po.supplier_id
-        WHERE po.status IN (?)
+        WHERE (po.status IN (?) OR (po.status = ${PO_STATUS.Approved} AND po.send_to_supplier = 0))
         ORDER BY overdue DESC, po.expected_date IS NULL, po.expected_date, po.id
         LIMIT ${LIST_LIMIT}`,
       [statuses],

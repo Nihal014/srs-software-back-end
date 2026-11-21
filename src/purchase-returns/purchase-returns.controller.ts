@@ -12,9 +12,9 @@ export class PurchaseReturnsController {
   constructor(private readonly returns: PurchaseReturnsService) {}
 
   @Get()
-  findAll(@Query('page') page?: string, @Query('pageSize') pageSize?: string) {
+  findAll(@Query('page') page?: string, @Query('pageSize') pageSize?: string, @Query('search') search?: string) {
     const paging = parsePaging(page, pageSize);
-    return paging ? this.returns.findAll(paging) : this.returns.findAll();
+    return paging ? this.returns.findAll(paging, search) : this.returns.findAll();
   }
 
   @Get('new-context')

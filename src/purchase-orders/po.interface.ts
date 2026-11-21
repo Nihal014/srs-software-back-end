@@ -27,6 +27,8 @@ export interface PurchaseOrder {
   po_number: string;
   supplier_id: number;
   status: PoStatus;
+  /** Ticked on the order: it must be sent to the supplier (Approved -> Sent to Supplier) before goods are received. */
+  send_to_supplier: boolean;
   delivery_location: string;
   expected_date: string | null;
   payment_terms: string;

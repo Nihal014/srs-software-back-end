@@ -12,8 +12,8 @@ export class StockTransfersController {
   constructor(private readonly transfers: StockTransfersService) {}
 
   @Get()
-  findAll(@Query('page') page: string | undefined, @Query('pageSize') pageSize: string | undefined) {
-    return this.transfers.findAll(parsePaging(page ?? '1', pageSize)!);
+  findAll(@Query('page') page: string | undefined, @Query('pageSize') pageSize: string | undefined, @Query('search') search?: string) {
+    return this.transfers.findAll(parsePaging(page ?? '1', pageSize)!, search);
   }
 
   // Static route: must stay above ':id'.
