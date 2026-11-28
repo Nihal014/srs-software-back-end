@@ -25,6 +25,22 @@ export class PurchaseOrdersController {
       : this.purchaseOrders.findAll(status as PoStatus | undefined);
   }
 
+  /** Ordered but not yet received. Leave out `page` to get every row (for the export). Before ':id' on purpose. */
+  @Get('pending-items')
+  pendingItems(
+    @Query('page') page?: string,
+    @Query('pageSize') pageSize?: string,
+    @Query('supplierId') supplierId?: string,
+    @Query('location') location?: string,
+    @Query('overdueOnly') overdueOnly?: string,
+    @Query('search') search?: string,
+  ) {
+    return this.purchaseOrders.pendingItems(
+      { supplierId: Number(supplierId) || undefined, location: location || undefined, overdueOnly: overdueOnly === 'true', search },
+      parsePaging(page, pageSize) ?? undefined,
+    );
+  }
+
   @Get(':id')
   findOne(@Param('id', ParseIntPipe) id: number) {
     return this.purchaseOrders.findOne(id);

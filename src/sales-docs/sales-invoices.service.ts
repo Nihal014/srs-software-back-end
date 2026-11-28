@@ -17,6 +17,7 @@ import {
 } from './sales-docs.interface.js';
 import type { CreateSalesInvoiceDto, RecordSalesPaymentDto } from './dto/sales-docs.dto.js';
 import { searchClause, whereOf } from '../common/search.util.js';
+import { releaseInvoiceStock, stockLocation, takeSoldPieces } from './finished-stock.js';
 
 // paid = money received; credited = value of goods the customer sent back (sales returns).
 const PAID = 'COALESCE(p.paid, 0)';
@@ -182,19 +183,24 @@ export class SalesInvoicesService {
         if (note.customer_id !== dto.customerId) throw new BadRequestException('The customer does not match the delivery note.');
         salesOrderId = note.order_id;
       }
+      // A direct sale hands the goods over now. Billing a delivery note does not: they left with the note.
+      const from = dto.deliveryNoteId ? null : await stockLocation(conn, dto.fromLocationId);
 
       const [result] = await conn.query<any>(
-        `INSERT INTO sales_invoices (invoice_number, customer_id, sales_order_id, delivery_note_id, sales_location_id, invoice_date, due_date, amount, remarks, created_by)
-         VALUES ('', ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-        [dto.customerId, salesOrderId, dto.deliveryNoteId ?? null, salesLocationId, invoiceDate, dueDate, amount, dto.remarks?.trim() || null, userId],
+        `INSERT INTO sales_invoices (invoice_number, customer_id, sales_order_id, delivery_note_id, sales_location_id, from_location_id, invoice_date, due_date, amount, remarks, created_by)
+         VALUES ('', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        [dto.customerId, salesOrderId, dto.deliveryNoteId ?? null, salesLocationId, from?.id ?? null, invoiceDate, dueDate, amount, dto.remarks?.trim() || null, userId],
       );
       const id = result.insertId as number;
       const number = docNumber('SI', id);
       for (const [i, l] of dto.lines.entries()) {
-        await conn.query(
+        const [line] = await conn.query<any>(
           'INSERT INTO sales_invoice_lines (sales_invoice_id, product_id, qty, rate, tax_percent, discount, amount) VALUES (?, ?, ?, ?, ?, ?, ?)',
           [id, l.productId, l.qty, l.rate, l.taxPercent, l.discount, lineAmounts[i]],
         );
+        if (from) {
+          await takeSoldPieces(conn, { location: from, productId: l.productId, qty: l.qty, source: { invoiceLineId: line.insertId }, userId });
+        }
       }
       // The sales register (and so Profit & Loss and what customers owe) gets the invoice automatically.
       const [sale] = await conn.query<any>(
@@ -295,6 +301,8 @@ export class SalesInvoicesService {
       if (!invoice) throw new NotFoundException(`Sales invoice ${id} not found`);
       if (Number(invoice.payments) > 0) throw new ConflictException('This invoice has payments recorded. Delete the payments first.');
       if (Number(invoice.returns) > 0) throw new ConflictException('This invoice has sales returns against it, so it cannot be deleted.');
+      // A direct sale gives its pieces back to stock. (An invoice for a delivery note never moved any.)
+      await releaseInvoiceStock(conn, id);
       await conn.query('DELETE FROM sales_invoices WHERE id = ?', [id]);
       if (invoice.sale_id) await conn.query('DELETE FROM sales WHERE id = ?', [invoice.sale_id]);
       await conn.commit();

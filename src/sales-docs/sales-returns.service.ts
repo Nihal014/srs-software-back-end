@@ -1,10 +1,11 @@
 import { BadRequestException, Inject, Injectable, NotFoundException } from '@nestjs/common';
-import type { Pool, RowDataPacket } from 'mysql2/promise';
+import type { Pool, PoolConnection, RowDataPacket } from 'mysql2/promise';
 import { DB_POOL } from '../config/database.module.js';
 import type { Paged } from '../common/pagination.util.js';
 import { docNumber, round2, round3, todayStr } from './sales-docs.interface.js';
 import type { CreateSalesReturnDto } from './dto/sales-docs.dto.js';
 import { searchClause, whereOf } from '../common/search.util.js';
+import { restockReturnedPieces, type SaleSource } from './finished-stock.js';
 
 @Injectable()
 export class SalesReturnsService {
@@ -49,7 +50,11 @@ export class SalesReturnsService {
     const head = headRows[0];
     if (!head) throw new NotFoundException(`Sales return ${id} not found`);
     const [lines] = await this.pool.query<RowDataPacket[]>(
-      `SELECT l.id, l.product_id, p.code AS product_code, p.name AS product_name, p.output_unit AS unit, l.qty, l.amount, l.reason
+      `SELECT l.id, l.product_id, p.code AS product_code, p.name AS product_name, p.output_unit AS unit, l.qty, l.amount, l.reason,
+              l.restock,
+              (SELECT GROUP_CONCAT(DISTINCT dl.name ORDER BY dl.name SEPARATOR ', ') FROM sales_lot_movements m
+                 JOIN product_lots pl ON pl.id = m.lot_id JOIN delivery_locations dl ON dl.id = pl.location_id
+                WHERE m.sales_return_line_id = l.id) AS restocked_to
          FROM sales_return_lines l JOIN bundle_products p ON p.id = l.product_id
         WHERE l.sales_return_id = ? ORDER BY l.id`,
       [id],
@@ -79,6 +84,20 @@ export class SalesReturnsService {
     return { invoice, lines: lines.map((l) => ({ ...l, returnable: round3(Number(l.qty) - Number(l.qty_returned)) })) };
   }
 
+  /** The sale lines the returned product left stock on: the delivery note's lines, or this direct invoice line. */
+  private async saleSources(
+    conn: PoolConnection,
+    invoice: { delivery_note_id: number | null },
+    line: RowDataPacket,
+  ): Promise<SaleSource[]> {
+    if (!invoice.delivery_note_id) return [{ invoiceLineId: line.id }];
+    const [rows] = await conn.query<RowDataPacket[]>(
+      'SELECT id FROM delivery_note_lines WHERE delivery_note_id = ? AND product_id = ? ORDER BY id DESC',
+      [invoice.delivery_note_id, line.product_id],
+    );
+    return rows.map((r) => ({ deliveryNoteLineId: r.id as number }));
+  }
+
   async create(dto: CreateSalesReturnDto, userId: number) {
     const conn = await this.pool.getConnection();
     try {
@@ -101,7 +120,7 @@ export class SalesReturnsService {
       );
       const byId = new Map(lines.map((l) => [l.id as number, l]));
 
-      const prepared: { line: RowDataPacket; qty: number; amount: number; reason: number }[] = [];
+      const prepared: { line: RowDataPacket; qty: number; amount: number; reason: number; restock: boolean }[] = [];
       for (const r of returning) {
         const line = byId.get(r.invoiceLineId);
         if (!line) throw new BadRequestException(`Line ${r.invoiceLineId} does not belong to ${invoice.invoice_number}.`);
@@ -114,7 +133,7 @@ export class SalesReturnsService {
           round3(r.qty) === returnable
             ? round2(Number(line.amount) - Number(line.amount_returned))
             : round2((r.qty / Number(line.qty)) * Number(line.amount));
-        prepared.push({ line, qty: r.qty, amount, reason: r.reason });
+        prepared.push({ line, qty: r.qty, amount, reason: r.reason, restock: r.restock });
       }
       const total = round2(prepared.reduce((a, p) => a + p.amount, 0));
 
@@ -126,10 +145,19 @@ export class SalesReturnsService {
       const id = result.insertId as number;
       const number = docNumber('SR', id);
       for (const p of prepared) {
-        await conn.query(
-          'INSERT INTO sales_return_lines (sales_return_id, invoice_line_id, product_id, qty, amount, reason) VALUES (?, ?, ?, ?, ?, ?)',
-          [id, p.line.id, p.line.product_id, p.qty, p.amount, p.reason],
+        const [inserted] = await conn.query<any>(
+          'INSERT INTO sales_return_lines (sales_return_id, invoice_line_id, product_id, qty, amount, reason, restock) VALUES (?, ?, ?, ?, ?, ?, ?)',
+          [id, p.line.id, p.line.product_id, p.qty, p.amount, p.reason, p.restock],
         );
+        if (p.restock) {
+          await restockReturnedPieces(conn, {
+            sources: await this.saleSources(conn, invoice as any, p.line),
+            qty: p.qty,
+            returnLineId: inserted.insertId,
+            productName: p.line.product_name,
+            userId,
+          });
+        }
       }
       // A negative row in the sales register takes the returned value out of revenue and out of what the customer owes.
       const [cust] = await conn.query<RowDataPacket[]>('SELECT name FROM customers WHERE id = ?', [invoice.customer_id]);

@@ -128,6 +128,10 @@ export class CreateDeliveryNoteDto {
   @IsInt()
   salesOrderId!: number;
 
+  // The stock location the goods leave from.
+  @IsInt({ message: 'Choose the stock location the goods leave from.' })
+  fromLocationId!: number;
+
   @IsOptional()
   @Matches(DATE, DATE_MESSAGE('deliveryDate'))
   deliveryDate?: string;
@@ -166,6 +170,11 @@ export class CreateSalesInvoiceDto {
   @IsOptional()
   @IsInt()
   salesLocationId?: number | null;
+
+  // Direct sales only (no delivery note): the stock location the goods leave from. Required then.
+  @IsOptional()
+  @IsInt()
+  fromLocationId?: number | null;
 
   @IsOptional()
   @Matches(DATE, DATE_MESSAGE('invoiceDate'))
@@ -222,6 +231,10 @@ export class ReturnLineDto {
 
   @IsIn(Object.values(SALES_RETURN_REASON))
   reason!: number;
+
+  // true: the pieces go back into stock. false: damaged, they are not restocked. Always asked, never assumed.
+  @IsBoolean({ message: 'Say for each returned line whether it goes back to stock or is damaged.' })
+  restock!: boolean;
 }
 
 export class CreateSalesReturnDto {

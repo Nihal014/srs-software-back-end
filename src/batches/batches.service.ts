@@ -4,6 +4,30 @@ import { DB_POOL } from '../config/database.module.js';
 import type { Paged } from '../common/pagination.util.js';
 import type { AdjustBatchDto } from './dto/adjust-batch.dto.js';
 import { searchClause, whereOf } from '../common/search.util.js';
+import { WRITE_OFF_REASONS } from './batch.interface.js';
+
+export interface WriteOffFilters {
+  from?: string;
+  to?: string;
+  reason?: number;
+  locationId?: number;
+  search?: string;
+}
+
+// What the stock cost when it was bought: the unit rate on the purchase order it came in on. Unlike the item's average
+// rate it never changes later, so the report gives the same figures whenever it is run.
+const WRITE_OFF_VALUE = 'ROUND(-ba.qty * pol.rate, 2)';
+const WRITE_OFF_FROM = `
+    FROM batch_adjustments ba
+    JOIN batches b ON b.id = ba.batch_id
+    JOIN items i ON i.id = b.item_id
+    LEFT JOIN item_categories ic ON ic.id = i.category_id
+    JOIN delivery_locations loc ON loc.id = b.location_id
+    JOIN grn_lines gl ON gl.id = b.grn_line_id
+    JOIN grns g ON g.id = gl.grn_id
+    JOIN purchase_order_lines pol ON pol.id = gl.purchase_order_line_id
+    LEFT JOIN users u ON u.id = ba.created_by`;
+const DATE = /^\d{4}-\d{2}-\d{2}$/;
 
 const BATCH_SELECT_COLUMNS = `
   SELECT b.*, i.name AS item_name, i.unit, i.rate AS item_rate, ic.name AS category_name, loc.name AS location_name,
@@ -47,6 +71,61 @@ export class BatchesService {
       paging ? [...whereParams, paging.pageSize, paging.offset] : whereParams,
     );
     return paging ? { rows, total: total!, page: paging.page, pageSize: paging.pageSize } : rows;
+  }
+
+  /**
+   * The write-off report: stock removed by hand, newest first, with totals per reason for everything that matches the
+   * filters (not just the page shown). Without `paging` every matching row is returned, for the export. Rates and
+   * values are for Admins only, like the other stock values.
+   */
+  async writeOffs(filters: WriteOffFilters, withValues: boolean, paging?: { page: number; pageSize: number; offset: number }) {
+    const reasons = filters.reason && WRITE_OFF_REASONS.includes(filters.reason) ? [filters.reason] : WRITE_OFF_REASONS;
+    const from = filters.from && DATE.test(filters.from) ? filters.from : undefined;
+    const to = filters.to && DATE.test(filters.to) ? filters.to : undefined;
+    const s = searchClause(filters.search, ['b.batch_number', 'i.name', 'i.code', 'loc.name', 'g.grn_number', 'ba.remarks', 'u.name']);
+    const where = whereOf([
+      'ba.qty < 0',
+      'ba.reason IN (?)',
+      from ? 'ba.created_at >= ?' : '',
+      to ? 'ba.created_at < DATE_ADD(?, INTERVAL 1 DAY)' : '',
+      filters.locationId ? 'b.location_id = ?' : '',
+      s.sql,
+    ]);
+    const params = [reasons, ...(from ? [from] : []), ...(to ? [to] : []), ...(filters.locationId ? [filters.locationId] : []), ...s.params];
+
+    const [totals] = await this.pool.query<RowDataPacket[]>(
+      `SELECT ba.reason, COUNT(*) AS entries, SUM(${WRITE_OFF_VALUE}) AS value ${WRITE_OFF_FROM} ${where}
+        GROUP BY ba.reason ORDER BY ba.reason`,
+      params,
+    );
+    const [rows] = await this.pool.query<RowDataPacket[]>(
+      `SELECT ba.id, DATE_FORMAT(ba.created_at, '%Y-%m-%d') AS date, -ba.qty AS qty, ba.reason, ba.remarks,
+              u.name AS written_off_by, i.code AS item_code, i.name AS item_name, i.unit, ic.name AS category_name,
+              b.batch_number, DATE_FORMAT(b.expiry_date, '%Y-%m-%d') AS expiry_date, loc.name AS location_name,
+              g.id AS grn_id, g.grn_number, pol.rate, ${WRITE_OFF_VALUE} AS value
+         ${WRITE_OFF_FROM} ${where}
+        ORDER BY ba.created_at DESC, ba.id DESC
+        ${paging ? 'LIMIT ? OFFSET ?' : ''}`,
+      paging ? [...params, paging.pageSize, paging.offset] : params,
+    );
+
+    const byReason = totals.map((t) => ({
+      reason: Number(t.reason),
+      entries: Number(t.entries),
+      value: withValues ? Number(t.value) : null,
+    }));
+    const entries = byReason.reduce((a, t) => a + t.entries, 0);
+    return {
+      rows: withValues ? rows : rows.map((r) => ({ ...r, rate: null, value: null })),
+      total: entries,
+      page: paging?.page ?? 1,
+      pageSize: paging?.pageSize ?? entries,
+      summary: {
+        entries,
+        value: withValues ? Math.round(totals.reduce((a, t) => a + Number(t.value), 0) * 100) / 100 : null,
+        byReason,
+      },
+    };
   }
 
   async adjustmentsFor(batchId: number) {

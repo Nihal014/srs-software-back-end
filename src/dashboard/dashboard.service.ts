@@ -2,6 +2,7 @@ import { Inject, Injectable } from '@nestjs/common';
 import type { Pool, RowDataPacket } from 'mysql2/promise';
 import { DB_POOL } from '../config/database.module.js';
 import { PO_STATUS } from '../purchase-orders/po.interface.js';
+import { GRN_STATUS } from '../grn/grn.interface.js';
 
 // Stock on hand in a batch — the one formula used everywhere (see migration 008).
 const AVAILABLE = '(b.qty_received - b.qty_consumed + b.qty_adjusted)';
@@ -20,14 +21,15 @@ export class DashboardService {
   }
 
   async get(isAdmin: boolean) {
-    const [pendingApproval, awaitingReceipt, lowStock, production, stock] = await Promise.all([
+    const [pendingApproval, pendingGrns, awaitingReceipt, lowStock, production, stock] = await Promise.all([
       this.pendingApproval(),
+      this.pendingGrns(),
       this.awaitingReceipt(),
       this.lowStock(),
       this.production(),
       this.stock(isAdmin),
     ]);
-    return { isAdmin, attention: { pendingApproval, awaitingReceipt, lowStock }, production, stock };
+    return { isAdmin, attention: { pendingApproval, pendingGrns, awaitingReceipt, lowStock }, production, stock };
   }
 
   /** Lists are capped for the card; `count` is the true total. */
@@ -38,6 +40,20 @@ export class DashboardService {
          FROM purchase_orders po JOIN suppliers s ON s.id = po.supplier_id
         WHERE po.status = ? ORDER BY po.created_at DESC LIMIT ${LIST_LIMIT}`,
       [PO_STATUS.PendingApproval],
+    );
+    return { count: num(count[0].n), items };
+  }
+
+  /** Receipts waiting to be approved: their goods are not in stock until then. Oldest first. */
+  private async pendingGrns() {
+    const count = await this.rows('SELECT COUNT(*) AS n FROM grns WHERE status = ?', [GRN_STATUS.PendingApproval]);
+    const items = await this.rows(
+      `SELECT g.id, g.grn_number, s.name AS supplier_name
+         FROM grns g
+         JOIN purchase_orders po ON po.id = g.purchase_order_id
+         JOIN suppliers s ON s.id = po.supplier_id
+        WHERE g.status = ? ORDER BY g.created_at, g.id LIMIT ${LIST_LIMIT}`,
+      [GRN_STATUS.PendingApproval],
     );
     return { count: num(count[0].n), items };
   }

@@ -15,6 +15,9 @@ import type { PoLineDto } from './dto/po-line.dto.js';
 import { PO_STATUS, PO_STATUS_LABEL } from './po.interface.js';
 import type { PoStatus } from './po.interface.js';
 import { searchClause, whereOf } from '../common/search.util.js';
+import { findPendingItems, type PendingItemFilters } from './pending-items.query.js';
+import { grnLineReturns, summariseReturns } from '../common/grn-returns.util.js';
+import { APPROVED_RECEIVED_BY_PO_LINE, GRN_STATUS } from '../grn/grn.interface.js';
 
 export const APPROVAL_THRESHOLD = 50000;
 
@@ -83,6 +86,7 @@ export class PurchaseOrdersService {
          LEFT JOIN (
            SELECT pol.purchase_order_id, SUM(gl.qty_received) AS qty_received
              FROM grn_lines gl
+             JOIN grns ag ON ag.id = gl.grn_id AND ag.status = ${GRN_STATUS.Approved}
              JOIN purchase_order_lines pol ON pol.id = gl.purchase_order_line_id
             GROUP BY pol.purchase_order_id
          ) rc ON rc.purchase_order_id = po.id
@@ -96,6 +100,11 @@ export class PurchaseOrdersService {
       qtyOutstanding: Math.max(0, Number(r.qty_ordered) - Number(r.qty_received)),
     }));
     return paging ? { rows: mapped, total: total!, page: paging.page, pageSize: paging.pageSize } : mapped;
+  }
+
+  /** Items ordered but not yet received, with their purchase orders. */
+  pendingItems(filters: PendingItemFilters, paging?: { page: number; pageSize: number; offset: number }) {
+    return findPendingItems(this.pool, filters, paging);
   }
 
   async findOne(id: number): Promise<any> {
@@ -115,17 +124,14 @@ export class PurchaseOrdersService {
          FROM purchase_order_lines pol
          JOIN items i ON i.id = pol.item_id
          LEFT JOIN item_categories ic ON ic.id = i.category_id
-         LEFT JOIN (
-           SELECT purchase_order_line_id, SUM(qty_received) AS qty_received
-             FROM grn_lines GROUP BY purchase_order_line_id
-         ) rc ON rc.purchase_order_line_id = pol.id
+         LEFT JOIN (${APPROVED_RECEIVED_BY_PO_LINE}) rc ON rc.purchase_order_line_id = pol.id
         WHERE pol.purchase_order_id = ?
         ORDER BY pol.id`,
       [id],
     );
 
     const [grns] = await this.pool.query<RowDataPacket[]>(
-      `SELECT g.id, g.grn_number, g.received_date,
+      `SELECT g.id, g.grn_number, g.status, g.received_date,
               SUM(gl.qty_received) AS qty_received,
               SUM(gl.qty_accepted) AS qty_accepted,
               SUM(gl.qty_rejected) AS qty_rejected,
@@ -137,6 +143,7 @@ export class PurchaseOrdersService {
         ORDER BY g.received_date DESC, g.id DESC`,
       [id],
     );
+    const returned = await grnLineReturns(this.pool, grns.map((g) => g.id));
 
     const linesWithTotals = lines.map((l) => ({
       ...l,
@@ -160,7 +167,7 @@ export class PurchaseOrdersService {
       ...po,
       lines: linesWithTotals,
       totals: { subtotal, discount, tax, grandTotal },
-      grns,
+      grns: grns.map((g) => ({ ...g, ...summariseReturns(returned.filter((x) => x.grn_id === g.id)) })),
     };
   }
 
@@ -307,6 +314,7 @@ export class PurchaseOrdersService {
       `SELECT
           COALESCE(SUM(pol.qty_ordered), 0) AS ordered,
           COALESCE((SELECT SUM(gl.qty_received) FROM grn_lines gl
+                      JOIN grns ag ON ag.id = gl.grn_id AND ag.status = ${GRN_STATUS.Approved}
                       JOIN purchase_order_lines p2 ON p2.id = gl.purchase_order_line_id
                      WHERE p2.purchase_order_id = ?), 0) AS received
          FROM purchase_order_lines pol

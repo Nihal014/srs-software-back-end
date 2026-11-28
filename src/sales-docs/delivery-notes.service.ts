@@ -6,6 +6,7 @@ import { SalesOrdersService } from './sales-orders.service.js';
 import { ORDER_STATUS, docNumber, round3, todayStr } from './sales-docs.interface.js';
 import type { CreateDeliveryNoteDto } from './dto/sales-docs.dto.js';
 import { searchClause, whereOf } from '../common/search.util.js';
+import { stockLocation, takeSoldPieces } from './finished-stock.js';
 
 const DELIVERABLE: number[] = [ORDER_STATUS.Open, ORDER_STATUS.PartiallyDelivered];
 
@@ -48,8 +49,9 @@ export class DeliveryNotesService {
     const [headRows] = await this.pool.query<RowDataPacket[]>(
       `SELECT d.id, d.dn_number, DATE_FORMAT(d.delivery_date, '%Y-%m-%d') AS delivery_date, d.received_by, d.vehicle_no, d.remarks,
               o.id AS sales_order_id, o.order_number, o.customer_id, c.name AS customer_name, sl.name AS location_name,
-              si.id AS invoice_id, si.invoice_number, u.name AS created_by_name
+              si.id AS invoice_id, si.invoice_number, u.name AS created_by_name, fl.name AS from_location_name
          FROM delivery_notes d
+         LEFT JOIN delivery_locations fl ON fl.id = d.from_location_id
          JOIN sales_orders o ON o.id = d.sales_order_id
          JOIN customers c ON c.id = o.customer_id
          LEFT JOIN sales_locations sl ON sl.id = o.sales_location_id
@@ -106,6 +108,7 @@ export class DeliveryNotesService {
       const order = orderRows[0];
       if (!order) throw new NotFoundException(`Sales order ${dto.salesOrderId} not found`);
       if (!DELIVERABLE.includes(order.status)) throw new ConflictException(`${order.order_number} has nothing left to deliver.`);
+      const from = await stockLocation(conn, dto.fromLocationId);
 
       const [lines] = await conn.query<RowDataPacket[]>(
         `SELECT l.id, l.product_id, l.qty_ordered, p.name AS product_name,
@@ -128,18 +131,22 @@ export class DeliveryNotesService {
       }
 
       const [result] = await conn.query<any>(
-        `INSERT INTO delivery_notes (dn_number, sales_order_id, delivery_date, received_by, vehicle_no, remarks, created_by)
-         VALUES ('', ?, ?, ?, ?, ?, ?)`,
-        [dto.salesOrderId, dto.deliveryDate ?? todayStr(), dto.receivedBy?.trim() || null, dto.vehicleNo?.trim() || null, dto.remarks?.trim() || null, userId],
+        `INSERT INTO delivery_notes (dn_number, sales_order_id, from_location_id, delivery_date, received_by, vehicle_no, remarks, created_by)
+         VALUES ('', ?, ?, ?, ?, ?, ?, ?)`,
+        [dto.salesOrderId, from.id, dto.deliveryDate ?? todayStr(), dto.receivedBy?.trim() || null, dto.vehicleNo?.trim() || null, dto.remarks?.trim() || null, userId],
       );
       const id = result.insertId as number;
       await conn.query('UPDATE delivery_notes SET dn_number = ? WHERE id = ?', [docNumber('DN', id), id]);
       for (const l of sending) {
         const ol = byId.get(l.orderLineId)!;
-        await conn.query(
+        const [line] = await conn.query<any>(
           'INSERT INTO delivery_note_lines (delivery_note_id, sales_order_line_id, product_id, qty_delivered) VALUES (?, ?, ?, ?)',
           [id, l.orderLineId, ol.product_id, l.qty],
         );
+        // The goods leave stock here. The invoice raised from this note moves nothing.
+        await takeSoldPieces(conn, {
+          location: from, productId: ol.product_id, qty: l.qty, source: { deliveryNoteLineId: line.insertId }, userId,
+        });
       }
       await this.orders.recomputeDeliveryStatus(conn, dto.salesOrderId);
 

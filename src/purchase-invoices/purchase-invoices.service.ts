@@ -1,3 +1,4 @@
+import { GRN_STATUS } from '../grn/grn.interface.js';
 import { BadRequestException, ConflictException, Inject, Injectable, NotFoundException } from '@nestjs/common';
 import type { Pool, PoolConnection, RowDataPacket } from 'mysql2/promise';
 import { DB_POOL } from '../config/database.module.js';
@@ -19,6 +20,12 @@ function addDays(date: string, days: number) {
 export function termsToDays(terms: string | null | undefined) {
   const match = /(\d+)/.exec(terms ?? '');
   return match ? Number(match[1]) : 0;
+}
+
+function requireApprovedGrn(status: number) {
+  if (status !== GRN_STATUS.Approved) {
+    throw new BadRequestException('This GRN is not approved yet. A supplier bill can be entered once it is approved.');
+  }
 }
 
 const PAID = 'COALESCE(p.paid, 0)';
@@ -69,6 +76,57 @@ export class PurchaseInvoicesService {
       [...params, paging.pageSize, paging.offset],
     );
     return { rows, total: Number(countRows[0].total), page: paging.page, pageSize: paging.pageSize };
+  }
+
+  /**
+   * Bills with money still to pay (unpaid or part paid), the most urgent first. The totals cover everything matching the
+   * filters. Without `paging` every row is returned (for the export). "Due soon" means within the next 7 days.
+   */
+  async pending(
+    filters: { supplierId?: number; overdueOnly?: boolean; search?: string },
+    paging?: { page: number; pageSize: number; offset: number },
+  ) {
+    const base = this.filters(filters.overdueOnly ? 'overdue' : undefined, filters.supplierId, filters.search);
+    const owing = `(pi.amount - ${PAID} > 0)`;
+    const clause = base.clause ? `${base.clause} AND ${owing}` : `WHERE ${owing}`;
+    const late = 'pi.due_date < CURDATE()';
+    const soon = 'pi.due_date >= CURDATE() AND pi.due_date <= DATE_ADD(CURDATE(), INTERVAL 7 DAY)';
+
+    const [totals] = await this.pool.query<RowDataPacket[]>(
+      `SELECT COUNT(*) AS invoices, COUNT(DISTINCT pi.supplier_id) AS suppliers,
+              COALESCE(SUM(pi.amount - ${PAID}), 0) AS outstanding,
+              COALESCE(SUM(CASE WHEN ${late} THEN pi.amount - ${PAID} END), 0) AS overdue,
+              COALESCE(SUM(${late}), 0) AS overdue_invoices,
+              COALESCE(SUM(CASE WHEN ${soon} THEN pi.amount - ${PAID} END), 0) AS due_soon,
+              COALESCE(SUM(${soon}), 0) AS due_soon_invoices
+         ${FROM} ${clause}`,
+      base.params,
+    );
+    const [rows] = await this.pool.query<RowDataPacket[]>(
+      `SELECT ${COLUMNS}, DATEDIFF(pi.due_date, CURDATE()) AS days_to_due
+         ${FROM} ${clause}
+        ORDER BY pi.due_date, pi.id
+        ${paging ? 'LIMIT ? OFFSET ?' : ''}`,
+      paging ? [...base.params, paging.pageSize, paging.offset] : base.params,
+    );
+
+    const t = totals[0];
+    const invoices = Number(t.invoices);
+    return {
+      rows,
+      total: invoices,
+      page: paging?.page ?? 1,
+      pageSize: paging?.pageSize ?? invoices,
+      summary: {
+        invoices,
+        suppliers: Number(t.suppliers),
+        outstanding: round2(Number(t.outstanding)),
+        overdue: round2(Number(t.overdue)),
+        overdueInvoices: Number(t.overdue_invoices),
+        dueSoon: round2(Number(t.due_soon)),
+        dueSoonInvoices: Number(t.due_soon_invoices),
+      },
+    };
   }
 
   /** What is still owed to suppliers, and how much of it is past its due date. */
@@ -137,7 +195,7 @@ export class PurchaseInvoicesService {
   /** The "New purchase invoice" screen: the GRN being billed, what it is worth, and what the supplier's terms imply. */
   async newContext(grnId: number) {
     const [grnRows] = await this.pool.query<RowDataPacket[]>(
-      `SELECT g.id, g.grn_number, DATE_FORMAT(g.received_date, '%Y-%m-%d') AS received_date,
+      `SELECT g.id, g.grn_number, g.status, DATE_FORMAT(g.received_date, '%Y-%m-%d') AS received_date,
               po.po_number, s.id AS supplier_id, s.name AS supplier_name, s.payment_terms
          FROM grns g
          JOIN purchase_orders po ON po.id = g.purchase_order_id
@@ -147,6 +205,7 @@ export class PurchaseInvoicesService {
     );
     const grn = grnRows[0];
     if (!grn) throw new NotFoundException(`GRN ${grnId} not found`);
+    requireApprovedGrn(grn.status);
 
     const { lines, grnValue } = await this.grnLines(grnId);
     const [billed] = await this.pool.query<RowDataPacket[]>(
@@ -170,7 +229,7 @@ export class PurchaseInvoicesService {
 
   async create(dto: CreatePurchaseInvoiceDto, userId: number) {
     const [grnRows] = await this.pool.query<RowDataPacket[]>(
-      `SELECT g.id, s.id AS supplier_id, s.payment_terms
+      `SELECT g.id, g.status, s.id AS supplier_id, s.payment_terms
          FROM grns g
          JOIN purchase_orders po ON po.id = g.purchase_order_id
          JOIN suppliers s ON s.id = po.supplier_id
@@ -179,6 +238,7 @@ export class PurchaseInvoicesService {
     );
     const grn = grnRows[0];
     if (!grn) throw new NotFoundException(`GRN ${dto.grnId} not found`);
+    requireApprovedGrn(grn.status);
 
     const dueDate = dto.dueDate ?? addDays(dto.invoiceDate, termsToDays(grn.payment_terms));
     if (dueDate < dto.invoiceDate) throw new BadRequestException('The due date cannot be before the invoice date.');

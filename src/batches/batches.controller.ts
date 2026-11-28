@@ -17,6 +17,25 @@ export class BatchesController {
     return paging ? this.batches.findAll(paging, Number(locationId) || undefined, search) : this.batches.findAll();
   }
 
+  /** The write-off report. Leave out `page` to get every matching row (for the export). */
+  @Get('write-offs')
+  writeOffs(
+    @CurrentUser() user: JwtPayload,
+    @Query('page') page?: string,
+    @Query('pageSize') pageSize?: string,
+    @Query('from') from?: string,
+    @Query('to') to?: string,
+    @Query('reason') reason?: string,
+    @Query('locationId') locationId?: string,
+    @Query('search') search?: string,
+  ) {
+    return this.batches.writeOffs(
+      { from, to, reason: Number(reason) || undefined, locationId: Number(locationId) || undefined, search },
+      user.role === USER_ROLE.Admin,
+      parsePaging(page, pageSize) ?? undefined,
+    );
+  }
+
   @Get(':id/adjustments')
   adjustments(@Param('id', ParseIntPipe) id: number) {
     return this.batches.adjustmentsFor(id);

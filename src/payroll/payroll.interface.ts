@@ -8,7 +8,11 @@ export type PayType = (typeof PAY_TYPE)[keyof typeof PAY_TYPE];
 
 export interface Staff {
   id: number;
+  /** Employee code, generated when the person is added; it does not change. */
+  code: string;
   name: string;
+  /** Blank only for staff added before designations were recorded. */
+  designation: string | null;
   phone: string | null;
   pay_type: PayType;
   pay_rate: number;

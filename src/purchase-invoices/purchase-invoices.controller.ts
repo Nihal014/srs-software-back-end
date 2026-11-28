@@ -32,6 +32,21 @@ export class PurchaseInvoicesController {
     return this.invoices.summary(Number(supplierId) || undefined);
   }
 
+  /** The "Pending Payments" tab. Leave out `page` to get every row (for the export). */
+  @Get('pending')
+  pending(
+    @Query('page') page?: string,
+    @Query('pageSize') pageSize?: string,
+    @Query('supplierId') supplierId?: string,
+    @Query('overdueOnly') overdueOnly?: string,
+    @Query('search') search?: string,
+  ) {
+    return this.invoices.pending(
+      { supplierId: Number(supplierId) || undefined, overdueOnly: overdueOnly === 'true', search },
+      parsePaging(page, pageSize) ?? undefined,
+    );
+  }
+
   @Get('new-context')
   newContext(@Query('grnId', ParseIntPipe) grnId: number) {
     return this.invoices.newContext(grnId);

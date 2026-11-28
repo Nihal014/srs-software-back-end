@@ -1,3 +1,4 @@
+import { GRN_STATUS } from '../grn/grn.interface.js';
 import { BadRequestException, ConflictException, Inject, Injectable, NotFoundException } from '@nestjs/common';
 import type { Pool, RowDataPacket } from 'mysql2/promise';
 import { DB_POOL } from '../config/database.module.js';
@@ -85,7 +86,7 @@ export class PurchaseReturnsService {
   /** The "New purchase return" screen: one GRN's batches that still have stock, with the rate each was bought at. */
   async newContext(grnId: number) {
     const [grnRows] = await this.pool.query<RowDataPacket[]>(
-      `SELECT g.id, g.grn_number, DATE_FORMAT(g.received_date, '%Y-%m-%d') AS received_date,
+      `SELECT g.id, g.grn_number, g.status, DATE_FORMAT(g.received_date, '%Y-%m-%d') AS received_date,
               po.po_number, s.id AS supplier_id, s.name AS supplier_name
          FROM grns g
          JOIN purchase_orders po ON po.id = g.purchase_order_id
@@ -95,6 +96,9 @@ export class PurchaseReturnsService {
     );
     const grn = grnRows[0];
     if (!grn) throw new NotFoundException(`GRN ${grnId} not found`);
+    if (grn.status !== GRN_STATUS.Approved) {
+      throw new BadRequestException('This GRN is not approved yet, so none of its goods are in stock to return.');
+    }
 
     const [batches] = await this.pool.query<RowDataPacket[]>(
       `SELECT b.id AS batch_id, b.batch_number, b.item_id, i.code AS item_code, i.name AS item_name, i.unit,
